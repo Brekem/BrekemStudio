@@ -213,6 +213,36 @@ step used ffmpeg `loudnorm`, which for loud targets falls back to its dynamic
 mode and pumps, and the master's dynamics expander followed hi-hats and the
 vocal instead of loudness (level dropped whenever the vocal stopped).
 
+## House master (CLI)
+
+For finished mixes when you'd rather not copy anybody: the reference is **your own
+catalogue**. `engine/house.py` takes the median tonal curve of all your songs (the
+"house sound") and masters each mix as a whole, with no stem separation, so there are
+no separation artifacts.
+
+```
+python brekem_cli.py house "<folder of songs>" "<out>" [--lufs -9] [--curve house_curve.npz]
+```
+
+Per song, every step is decided by measuring it:
+
+- **Fake stereo fixed**: when the side channel is the song itself shifted 1-30 ms at
+  the same level (an over-driven widener: hollow, phasey, comb-filtered in each ear),
+  the stereo is rebuilt from the clean mid plus a little width above 300 Hz.
+- **Lows to mono** under 120 Hz, only when the song has sub in the sides.
+- **Linear-phase EQ toward the house curve**: 1-octave smooth, 60 %, at most ±3 dB,
+  no level change in the mids, no invented air above 14 kHz.
+- **De-esser** on 5-9 kHz, only when that band is over the house curve or its peaks cut.
+- **Glue**: a gentle 1.5:1 compressor (~1 dB), skipped when the song is already squashed.
+- **Loudness**: soft clip + 4x-oversampled look-ahead limiter to the target, ceiling
+  −1 dBTP. If the target would squash the song (peak-to-loudness under 7.5 dB) it
+  backs off up to 1.5 LU.
+
+Out: `<name> - MASTER.wav` (24-bit), `MP3/<name>.mp3`, `<name> - report.json` (what was
+done and why) and `COMPARE.html`, which plays the original at the master's loudness so
+you compare the sound, not the level. `house_curve.npz` is saved in `<out>`; pass it with
+`--curve` to master a new single toward the same sound.
+
 ## References — read this
 
 The app ships with **no** reference songs. You add your own. Do not distribute

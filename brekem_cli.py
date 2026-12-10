@@ -24,6 +24,8 @@ STYLE OPTS (every command): --styles cd,clarity,espacial,punch,warm,club,streami
   brekem_cli.py stemmix  "<stemdir>" "<voxfile>" "<outdir>" [--vox -3.0]
   brekem_cli.py distribute "<audio|folder>" "<outdir>" [--lufs -9.5] [--no-split] [--clean] [--sep MODEL]
   brekem_cli.py styles "<audio|folder>" "<outdir>" --styles clarity,punch [--tune]   (only those, any audio)
+  brekem_cli.py house "<folder>" "<outdir>" [--lufs -9] [--curve house_curve.npz]
+                 whole-mix master toward the artist's own sound (engine/house.py), no separation
 MODEL (stem separation): htdemucs_ft (default, 4 stems, best) | htdemucs_6s (6 stems) | htdemucs (fast)
 """
 import os, re, sys, glob, shutil, argparse, threading
@@ -743,6 +745,73 @@ def distribute_batch(folder, outroot, target_lufs=-9.5, tp=-1.0, split=True, cle
                    variants=variants, dry=dry, guard=guard, tune=tune, exciter=exciter, beauty=beauty, cleanvox=cleanvox)
 
 
+# ------------------------------------------------------------------ house master
+_HOUSE_PAGE = """<!doctype html><meta charset=utf-8><title>BREKEM STUDIO - House master</title>
+<style>body{font:15px system-ui;background:#111;color:#ddd;max-width:900px;margin:30px auto}
+.c{padding:10px 12px;border-bottom:1px solid #333}.n{font-weight:600;font-size:16px}.i{color:#999;font-size:13px;margin:3px 0 6px}
+button{background:#222;color:#ddd;border:1px solid #444;padding:5px 12px;margin-right:6px;border-radius:4px;cursor:pointer}
+button.on{background:#c8a24a;color:#111;border-color:#c8a24a}</style>
+<h2>Original vs Master</h2><p>The original plays at the master's loudness: what sounds different is the sound, not the level.
+Press play and switch: it stays on the same second.</p><div id=l></div>
+<script>const D=__JS__;const a=new Audio();let cur=null,which=null;
+function play(i,w){const d=D[i];const t=(cur===i)?a.currentTime:0;a.src=encodeURI(w=='o'?d.o:d.m);a.currentTime=t;a.play();cur=i;which=w;draw()}
+function stop(){a.pause();cur=null;draw()}
+function draw(){document.getElementById('l').innerHTML=D.map((d,i)=>`<div class=c><div class=n>${d.n}</div><div class=i>${d.i}</div>
+<button class="${cur===i&&which=='o'?'on':''}" onclick="play(${i},'o')">Original</button>
+<button class="${cur===i&&which=='m'?'on':''}" onclick="play(${i},'m')">Master</button>
+<button onclick="stop()">Stop</button></div>`).join('')}draw();</script>"""
+
+
+def house(folder, outdir, target_lufs=-9.0, curve=None, log=print):
+    """House master: every song of a catalogue mastered as a whole mix (no separation) toward
+    the artist's own sound (median curve of the catalogue, or a saved --curve). Writes
+    <name> - MASTER.wav (24-bit), MP3/<name>.mp3, report json and COMPARE.html."""
+    import json, subprocess
+    files = [f for f in sorted(os.listdir(folder)) if f.lower().endswith((".wav", ".flac", ".aif", ".aiff"))]
+    if not files:
+        log(f"!! no WAV/FLAC/AIFF in {folder}"); return
+    for sub in ("", "MP3", "_compare"):
+        os.makedirs(os.path.join(outdir, sub), exist_ok=True)
+    if not curve:
+        curve = os.path.join(outdir, "house_curve.npz")
+        if not os.path.exists(curve):
+            log(f"House curve from {len(files)} songs ...")
+            if E.run_engine("house.py", ["curve", folder, curve], on_line=log) != 0:
+                log("!! house curve failed"); return
+    ff = E.FFMPEG; cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    rows = []
+    for i, fn in enumerate(files, 1):
+        name = os.path.splitext(fn)[0].replace(".wav", "").strip(" .")
+        wav = os.path.join(outdir, f"{name} - MASTER.wav")
+        rpt = os.path.join(outdir, f"{name} - report.json")
+        if not (os.path.exists(wav) and os.path.exists(rpt)):
+            log(f"[{i}/{len(files)}] {name}")
+            if E.run_engine("house.py", ["one", os.path.join(folder, fn), outdir, curve, "--lufs", target_lufs],
+                            on_line=lambda m: m.startswith("{") or log("  " + m)) != 0:
+                log(f"  !! {name} failed"); continue
+        r = json.load(open(rpt, encoding="utf-8"))
+        mp3 = os.path.join(outdir, "MP3", f"{name}.mp3")
+        if not os.path.exists(mp3):
+            subprocess.run([ff, "-v", "error", "-y", "-i", wav, "-c:a", "libmp3lame", "-b:a", "320k",
+                            "-id3v2_version", "3", mp3], creationflags=cf)
+        org = os.path.join(outdir, "_compare", f"{name} - original.mp3")
+        if not os.path.exists(org):       # original at the master's loudness, peaks kept safe
+            g = r["after"]["lufs"] - r["before"]["lufs"]
+            subprocess.run([ff, "-v", "error", "-y", "-i", os.path.join(folder, fn), "-af",
+                            f"volume={g:.2f}dB,alimiter=limit=0.89:level=false", "-c:a", "libmp3lame",
+                            "-b:a", "320k", org], creationflags=cf)
+        info = (f'{r["before"]["lufs"]:.1f} &rarr; {r["after"]["lufs"]:.1f} LUFS, true peak '
+                f'{r["before"]["tp"]:+.1f} &rarr; {r["after"]["tp"]:+.1f} dBTP'
+                + (" &middot; stereo rebuilt" if "stereo_rebuilt" in r else "")
+                + (" &middot; mono lows" if r.get("mono_lows") else "")
+                + (f' &middot; de-esser {r["de_ess_gr_db"]} dB' if "de_ess_gr_db" in r else ""))
+        rows.append({"n": name, "o": f"_compare/{name} - original.mp3", "m": f"MP3/{name}.mp3", "i": info})
+        log(f"  {r['after']['lufs']:.1f} LUFS  TP {r['after']['tp']:+.1f}  house {r['house_dist_before']:.1f} -> {r['house_dist_after']:.1f} dB")
+    with open(os.path.join(outdir, "COMPARE.html"), "w", encoding="utf-8") as fh:
+        fh.write(_HOUSE_PAGE.replace("__JS__", json.dumps(rows, ensure_ascii=False)))
+    log(f"=> {len(rows)}/{len(files)} songs in {outdir}  (open COMPARE.html)")
+
+
 def _cli():
     ap = argparse.ArgumentParser(prog="brekem_cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -768,7 +837,14 @@ def _cli():
     d.add_argument("--lufs", type=float, default=-9.5); d.add_argument("--tp", type=float, default=-1.0)
     d.add_argument("--no-split", action="store_true"); d.add_argument("--clean", action="store_true")
     d.add_argument("--sep", choices=SEP_MODELS, default=SEP_DEFAULT)
+    h = sub.add_parser("house", help="master a catalogue toward its own sound (no separation)")
+    h.add_argument("folder"); h.add_argument("outdir")
+    h.add_argument("--lufs", type=float, default=-9.0)
+    h.add_argument("--curve", default=None, help="saved house_curve.npz (default: built from the folder)")
     ns = ap.parse_args()
+    if ns.cmd == "house":
+        house(ns.folder, ns.outdir, target_lufs=ns.lufs, curve=ns.curve)
+        return
     if ns.cpu:
         os.environ["BREKEM_GPU"] = "0"
     st = True if ns.styles.strip().lower() == "all" else [x.strip() for x in ns.styles.split(",") if x.strip()]
