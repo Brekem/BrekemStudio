@@ -1,5 +1,6 @@
 """BREKEM STUDIO - GUI (tkinter, standard library only)."""
 import os
+import json
 import queue
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ import soundfile as sf
 import brekem_env as E
 import brekem_cli as C
 import brekem_rec as R
+import brekem_cam as V
 
 APP = "BREKEM STUDIO"
 PAD = 8
@@ -25,6 +27,7 @@ STYLE_CHOICES = (  # id (brekem_cli.STYLE_IDS) -> box label
     ("cd", "CD Master"), ("clarity", "Clarity"), ("espacial", "Espacial"), ("punch", "Punch"),
     ("warm", "Warm"), ("club", "Club"), ("streaming", "Streaming -14"), ("signature", "BREKEM Signature"),
 )
+NO_CAM = "(none)"
 AUDIO_FT = (("Audio", "*.wav *.flac *.mp3 *.m4a *.aac *.ogg *.opus *.aif *.aiff *.wma"),
             ("All files", "*.*"))
 
@@ -292,8 +295,34 @@ class App(ttk.Frame):
                             "(you will hear 6 clicks).", foreground="#7b8794").grid(
             row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
+        cam = ttk.LabelFrame(f, text="Camera (film the takes -> a simple video of the song)", padding=6)
+        cam.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        cam.columnconfigure(2, weight=1)
+        cfg = R._load_cfg()
+        self.r_cam_on = tk.BooleanVar(value=bool(cfg.get("camera_on", True)))
+        self.r_cam = tk.StringVar(value=cfg.get("camera", ""))
+        self.r_cam2 = tk.StringVar(value=cfg.get("camera2", NO_CAM))
+        self.r_cam_obj = None     # [Camera] filming the running take (1 or 2)
+        self.r_cam_starting = False
+        ttk.Checkbutton(cam, text="Film the takes", variable=self.r_cam_on,
+                        command=self._rec_cam_save).grid(row=0, column=0, sticky="w")
+        ttk.Label(cam, text="Camera:").grid(row=0, column=1, sticky="e", padx=(12, 4))
+        self.r_cam_cb = ttk.Combobox(cam, textvariable=self.r_cam, state="readonly")
+        self.r_cam_cb.grid(row=0, column=2, sticky="ew")
+        self.r_cam_cb.bind("<<ComboboxSelected>>", lambda _e: self._rec_cam_save())
+        ttk.Button(cam, text="Refresh", command=self._rec_cameras).grid(row=0, column=3, padx=(6, 0))
+        ttk.Label(cam, text="Second camera:").grid(row=1, column=1, sticky="e", padx=(12, 4), pady=(4, 0))
+        self.r_cam2_cb = ttk.Combobox(cam, textvariable=self.r_cam2, state="readonly", values=[NO_CAM])
+        self.r_cam2_cb.grid(row=1, column=2, sticky="ew", pady=(4, 0))
+        self.r_cam2_cb.bind("<<ComboboxSelected>>", lambda _e: self._rec_cam_save())
+        ttk.Label(cam, text="Every take is filmed next to its audio. 'Make video' (or Mix and master) cuts "
+                            "VIDEO.mp4: the take that is singing at each moment, synced to the song - with two "
+                            "cameras it also cuts between both angles. Always the same simple cut - editing it "
+                            "more is your choice.", foreground="#7b8794",
+                  wraplength=900, justify="left").grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+
         mix = ttk.Frame(f)
-        mix.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        mix.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         mix.columnconfigure(3, weight=1)
         mix.columnconfigure(5, weight=1)
         ttk.Label(mix, text="Start at (m:ss):").grid(row=0, column=0, sticky="w")
@@ -306,7 +335,7 @@ class App(ttk.Frame):
             row=0, column=5, sticky="ew", padx=6)
 
         bar = ttk.Frame(f)
-        bar.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         bar.columnconfigure(3, weight=1)
         self.r_rec_btn = tk.Button(bar, text="●  REC", bg="#b3261e", fg="white", activebackground="#d93a30",
                                    activeforeground="white", relief="flat", padx=14, pady=4,
@@ -321,7 +350,7 @@ class App(ttk.Frame):
         self.r_clip.grid(row=0, column=4, padx=(6, 0))
 
         tk_ = ttk.LabelFrame(f, text="Takes", padding=6)
-        tk_.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        tk_.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         tk_.columnconfigure(0, weight=1)
         self.r_takes = tk.Listbox(tk_, height=5, exportselection=False, selectmode="extended")
         self.r_takes.grid(row=0, column=0, sticky="ew")
@@ -332,6 +361,7 @@ class App(ttk.Frame):
         ttk.Button(tb, text="Name take...", command=self._rec_rename).pack(side="left", padx=(6, 0))
         ttk.Button(tb, text="Delete take", command=self._rec_del).pack(side="left", padx=6)
         ttk.Button(tb, text="Open folder", command=self._rec_open_dir).pack(side="left")
+        ttk.Button(tb, text="Make video", command=self._rec_make_video).pack(side="left", padx=(6, 0))
         cb = ttk.Frame(tk_)
         cb.grid(row=2, column=0, sticky="w", pady=(8, 0))
         ttk.Button(cb, text="Combine takes", command=self._rec_combine).pack(side="left")
@@ -347,21 +377,170 @@ class App(ttk.Frame):
             row=3, column=0, sticky="w", pady=(4, 0))
 
 
-        ttk.Label(f, text="Output folder:").grid(row=7, column=0, sticky="w", pady=(10, 0))
-        ttk.Entry(f, textvariable=self.r_dir).grid(row=7, column=1, sticky="ew", padx=6, pady=(10, 0))
-        ttk.Button(f, text="...", width=3, command=lambda: self._pick_dir(self.r_dir)).grid(row=7, column=2,
+        ttk.Label(f, text="Output folder:").grid(row=8, column=0, sticky="w", pady=(10, 0))
+        ttk.Entry(f, textvariable=self.r_dir).grid(row=8, column=1, sticky="ew", padx=6, pady=(10, 0))
+        ttk.Button(f, text="...", width=3, command=lambda: self._pick_dir(self.r_dir)).grid(row=8, column=2,
                                                                                             pady=(10, 0))
-        ttk.Label(f, text="Vocal level vs beat (dB):").grid(row=8, column=0, sticky="w", pady=6)
+        ttk.Label(f, text="Vocal level vs beat (dB):").grid(row=9, column=0, sticky="w", pady=6)
         ttk.Scale(f, from_=-8.0, to=2.0, variable=self.r_vox_off, orient="horizontal").grid(
-            row=8, column=1, sticky="ew", padx=6)
+            row=9, column=1, sticky="ew", padx=6)
         b, self.r_split = self._xbox(f, "Split the beat into stems first (Demucs - better mix, takes a few "
                                         "minutes the first time)", True)
-        b.grid(row=9, column=0, columnspan=3, sticky="w")
-        self.r_sep = self._sep_row(f, 10)
+        b.grid(row=10, column=0, columnspan=3, sticky="w")
+        self.r_sep = self._sep_row(f, 11)
         ttk.Button(f, text="Mix and master the selected take", command=self._go_rec_mix).grid(
             row=11, column=1, sticky="w", padx=6, pady=(10, 0))
-        self.r_opts = self._opts_panel(f, 12)
+        self.r_opts = self._opts_panel(f, 13)
         self._rec_devices()
+        self.root.after(300, self._rec_cameras)     # once the console exists
+
+    def _rec_cameras(self):
+        """list the cameras (ffmpeg asks DirectShow - a second or two, so off the Tk thread)."""
+        def done(names, err):
+            names = names or []
+            self.r_cam_cb.configure(values=names)
+            if names and self.r_cam.get() not in names:
+                self.r_cam.set(names[0])
+            self.r_cam2_cb.configure(values=[NO_CAM] + names)
+            if self.r_cam2.get() not in names:
+                self.r_cam2.set(NO_CAM)
+            if not names:
+                self.r_cam.set("")
+                self.log("camera: none found - Film the takes is off (connect one and press Refresh)")
+            else:
+                self.log(f"camera: {', '.join(names)}")
+        self._bg_then(V.cameras, done)
+
+    def _rec_cam_save(self):
+        """remember Film the takes + the camera for the next time the app opens."""
+        try:
+            c = R._load_cfg()
+            c["camera_on"], c["camera"] = bool(self.r_cam_on.get()), self.r_cam.get()
+            c["camera2"] = self.r_cam2.get()
+            with open(R._CFG, "w", encoding="utf-8") as fh:
+                json.dump(c, fh, indent=1)
+        except Exception:
+            pass
+
+    def _rec_mic_name(self):
+        v = self.r_in.get()
+        return v.split(":", 1)[1].strip() if ":" in v else v
+
+    def _rec_cam_start(self, beat, then):
+        """start filming the next take (if Film the takes is on), then then() on the Tk thread."""
+        if not self.r_cam_on.get() or not self.r_cam_cb.cget("values"):
+            then()                  # no camera connected: record the voice as always
+            return
+        if not self.r_cam.get():
+            messagebox.showwarning(APP, "Pick the camera, or untick Film the takes.")
+            return
+        take = R.next_take_path(beat)
+        names = [self.r_cam.get()]
+        if self.r_cam2.get() not in (NO_CAM, "", self.r_cam.get()):
+            names.append(self.r_cam2.get())
+        mic = self._rec_mic_name()
+        self.status.configure(text="Starting the camera..." if len(names) == 1 else "Starting both cameras...")
+        self.r_cam_starting = True
+
+        def start():
+            mic_ds = V.match_mic(mic, V.dshow_devices()[1])
+            cams = []
+            for k, name in enumerate(names):
+                c = V.Camera(name, V.video_path(take, k), mic=mic_ds, log=self.log)
+                try:
+                    c.start()
+                except Exception:
+                    if k == 0:
+                        for o in cams:
+                            o.stop()
+                        raise
+                    self.log(f"second camera ({name}) is not available - filming with one camera")
+                    continue
+                cams.append(c)
+            return cams
+
+        def done(cams, err):
+            self.r_cam_starting = False
+            self.status.configure(text="Ready")
+            if err:
+                messagebox.showwarning(APP, f"Camera: {err}")
+                return
+            self.r_cam_obj = cams
+            then()
+        self._bg_then(start, done)
+
+    def _rec_cam_finish(self, take, raw, sr, raw_wall, lat, s0):
+        """the take is saved: stop filming and line the video up with it."""
+        cams, self.r_cam_obj = self.r_cam_obj, None
+        if not cams:
+            return
+
+        def work():
+            videos = [c.stop() for c in cams]       # both stop at the same moment
+            if not take:
+                for v in videos:
+                    if v:
+                        os.remove(v)
+                return None
+            angles = []
+            for k, (c, video) in enumerate(zip(cams, videos)):
+                if not video:
+                    if k:
+                        self.log(f"second camera ({c.cam}) filmed nothing - this take has one camera")
+                    continue
+                try:
+                    v0, how = V.sync_take(c, raw, sr, raw_wall)
+                    off = v0 + (lat - s0) / sr      # beat second T -> video second T + off
+                    want = V.video_path(take, len(angles))
+                    if video != want:
+                        shutil.move(video, want)
+                    angles.append(V.angle(want, off, how, c.cam))
+                except Exception as e:      # a broken file from one camera never costs the others
+                    if not angles and k == len(cams) - 1:
+                        raise
+                    self.log(f"{c.cam}: its video could not be used ({e}) - skipped")
+                    try:
+                        os.remove(video)
+                    except OSError:
+                        pass
+            return V.save_meta(take, angles) if angles else None
+
+        def done(meta, err):
+            if err:
+                self.log(f"!! camera: {err}")
+            elif meta:
+                note = {"sound": "synced by the mic's sound", "clock": "synced by clock (about 1-3 frames)"}
+                for a in meta["angles"]:
+                    self.log(f"filmed {a['video']}  ({a['camera']}: {note.get(a['sync'], 'not synced')})")
+        self._bg_then(work, done)
+
+    def _rec_make_video(self):
+        """VIDEO.mp4 now: the mastered song if it's in the output folder, else the beat + the takes."""
+        beat, o = self.r_beat.get().strip(), self.r_dir.get().strip()
+        if not beat:
+            messagebox.showwarning(APP, "Pick the beat."); return
+        if not o:
+            messagebox.showwarning(APP, "Pick an output folder."); return
+        folder = R.takes_dir(beat)
+        sel = [os.path.join(folder, self.r_takes.get(i)) for i in self.r_takes.curselection()]
+        filmed = [t for t in sel if V.take_meta(t)] or V.filmed_takes(folder)
+        if not filmed:
+            messagebox.showinfo(APP, "No filmed take for this beat yet. Tick 'Film the takes' and record."); return
+        master = os.path.join(o, "MASTER.wav")
+        voice = sel or [max(V.filmed_takes(folder) or filmed, key=os.path.getmtime)]
+
+        def job():
+            os.makedirs(o, exist_ok=True)
+            if os.path.exists(master):
+                song = master
+                self.log(f"--- video on {master}")
+            else:
+                song = os.path.join(o, "video_premix.wav")
+                self.log("--- video on the beat + " + ", ".join(os.path.basename(t) for t in voice)
+                         + " (Mix and master first for the finished sound)")
+                V.quick_mix(beat, voice, song)
+            V.make_video(song, filmed, os.path.join(o, "VIDEO.mp4"), beat=beat, log=self.log)
+        self._run_bg(job, needs_refs=False)
 
     def _rec_devices(self, rescan=False):
         try:
@@ -486,7 +665,7 @@ class App(ttk.Frame):
         self._bg_then(lambda: R.load_audio(beat, sr), done)
 
     def _rec_ready(self):
-        if self.r_sess is not None:
+        if self.r_sess is not None or self.r_cam_obj is not None or self.r_cam_starting:
             return False
         if self.busy:
             messagebox.showinfo(APP, "A job is already running.")
@@ -540,24 +719,32 @@ class App(ttk.Frame):
                 messagebox.showwarning(APP, "Start at is past the end of the beat.")
                 return
             self.r_t0 = st
-            self.status.configure(text="Recording...  (Stop when done)")
-            self._rec_run(x[s0:] * float(self.r_beatvol.get()), sr, devs, float(self.r_mon.get()),
-                          lambda s: self._rec_save(s, (s.in_dev, s.out_dev), sr, s0, len(x)))
+
+            def rec():
+                self.status.configure(text="Recording...  (Stop when done)")
+                self._rec_run(x[s0:] * float(self.r_beatvol.get()), sr, devs, float(self.r_mon.get()),
+                              lambda s: self._rec_save(s, (s.in_dev, s.out_dev), sr, s0, len(x)))
+                if self.r_sess is None:              # the audio devices did not open
+                    self._rec_cam_finish(None, None, sr, None, 0, s0)
+            self._rec_cam_start(self.r_beat.get().strip(), rec)
         self._rec_beat(sr, go)
 
     def _rec_save(self, s, devs, sr, s0, total):
         raw = s.recorded()
         if len(raw) < sr:
             self.log("take shorter than 1 s - discarded")
+            self._rec_cam_finish(None, None, sr, None, 0, s0)
             return
         ms = R.saved_latency_ms(*devs)
         how = "calibrated"
         if ms is None:
             ms, how = s.reported_latency_s() * 1000.0, "driver estimate"
         ms += float(self.r_fine.get())
-        take = R.align(raw, int(round(ms * sr / 1000.0)), s0, total)
+        lat = int(round(ms * sr / 1000.0))
+        take = R.align(raw, lat, s0, total)
         path = R.next_take_path(self.r_beat.get().strip())
         R.write_take(path, take, sr)
+        self._rec_cam_finish(path, raw, sr, s.first_wall, lat, s0)
         self.log(f"saved {os.path.basename(path)}  ({len(raw) / sr:.1f} s, shifted {ms:.1f} ms, {how})"
                  + ("  !! the mic CLIPPED - move back a little or lower the mic gain" if s.clipped else ""))
         self._rec_refresh_takes(select=os.path.basename(path))
@@ -600,6 +787,7 @@ class App(ttk.Frame):
         take = self._rec_take()
         if take and messagebox.askyesno(APP, f"Delete {os.path.basename(take)}?"):
             os.remove(take)
+            V.delete_sidecars(take)
             self._rec_refresh_takes()
 
     def _rec_calibrate(self):
@@ -677,9 +865,15 @@ class App(ttk.Frame):
         if take.endswith(("_clean.wav", "_comb.wav")):
             kw["cleanvox"] = False     # already cleaned (Clean take / Combine): don't do it twice
 
+        filmed = V.video_takes_for(take, R.takes_dir(beat))
+
         def job():
             d = R.beat_stems(beat, split, sep, self.log)
             C.stemmix(d, take, o, vox=vox, log=self.log, **kw)
+            master = os.path.join(o, "MASTER.wav")
+            if filmed and os.path.exists(master):
+                self.log("--- video (the filmed takes on the master)")
+                V.make_video(master, filmed, os.path.join(o, "VIDEO.mp4"), beat=beat, log=self.log)
         self._run_bg(job)
 
     # ---------- tab: master ----------

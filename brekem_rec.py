@@ -13,6 +13,7 @@ import glob
 import shutil
 import subprocess
 import threading
+import time as _time
 
 import numpy as np
 import soundfile as sf
@@ -198,6 +199,8 @@ def rename_take(path, label):
     if os.path.exists(new):
         raise ValueError(f"{os.path.basename(new)} already exists")
     os.rename(path, new)
+    import brekem_cam
+    brekem_cam.move_sidecars(path, new)     # the take's video goes with it
     return new
 
 
@@ -217,10 +220,14 @@ class Session:
         self.clipped = False
         self.stream = None
         self.latency = (0.0, 0.0)
+        self.first_wall = None     # wall clock (time.time()) when the first recorded sample was sung
         self.done = threading.Event()
 
     def _cb(self, indata, outdata, frames, time, status):
         sd = _sd()
+        if self.first_wall is None:   # camera sync: this buffer reached us after its length + the input latency
+            lat_in = float(self.stream.latency[0]) if self.stream is not None else 0.0
+            self.first_wall = _time.time() - frames / self.sr - lat_in
         mono = indata.mean(axis=1) if indata.shape[1] > 1 else indata[:, 0]
         self.chunks.append(mono.copy())
         pk = float(np.max(np.abs(mono))) if len(mono) else 0.0

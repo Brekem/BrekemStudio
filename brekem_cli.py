@@ -812,6 +812,21 @@ def house(folder, outdir, target_lufs=-9.0, curve=None, log=print):
     log(f"=> {len(rows)}/{len(files)} songs in {outdir}  (open COMPARE.html)")
 
 
+def _video_cli(ns):
+    import brekem_cam as V
+    import brekem_rec as R
+    E.apply_env()
+    takes = ns.takes or V.filmed_takes(R.takes_dir(ns.beat))
+    if not takes:
+        sys.exit("no filmed takes")
+    song = ns.audio
+    if not song:
+        song = os.path.splitext(ns.out)[0] + " premix.wav"
+        V.quick_mix(ns.beat, takes, song)
+    if not V.make_video(song, takes, ns.out, beat=ns.beat):
+        sys.exit(1)
+
+
 def _cli():
     ap = argparse.ArgumentParser(prog="brekem_cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -841,7 +856,14 @@ def _cli():
     h.add_argument("folder"); h.add_argument("outdir")
     h.add_argument("--lufs", type=float, default=-9.0)
     h.add_argument("--curve", default=None, help="saved house_curve.npz (default: built from the folder)")
+    v = sub.add_parser("video", help="cut VIDEO.mp4 from the filmed takes of the Record tab")
+    v.add_argument("beat"); v.add_argument("out", help="the .mp4 to write")
+    v.add_argument("--audio", default=None, help="the song (e.g. MASTER.wav); default: beat + the takes")
+    v.add_argument("--takes", nargs="*", default=None, help="filmed takes (default: every filmed take of the beat)")
     ns = ap.parse_args()
+    if ns.cmd == "video":
+        _video_cli(ns)
+        return
     if ns.cmd == "house":
         house(ns.folder, ns.outdir, target_lufs=ns.lufs, curve=ns.curve)
         return
