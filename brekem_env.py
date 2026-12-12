@@ -10,7 +10,7 @@ import glob
 import subprocess
 import threading
 
-VERSION = "3.7.0"
+VERSION = "3.7.1"
 FROZEN = getattr(sys, "frozen", False)
 
 def _res_root():

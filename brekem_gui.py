@@ -27,6 +27,7 @@ STYLE_CHOICES = (  # id (brekem_cli.STYLE_IDS) -> box label
     ("cd", "CD Master"), ("clarity", "Clarity"), ("espacial", "Espacial"), ("punch", "Punch"),
     ("warm", "Warm"), ("club", "Club"), ("streaming", "Streaming -14"), ("signature", "BREKEM Signature"),
 )
+NO_CAM = "(none)"
 AUDIO_FT = (("Audio", "*.wav *.flac *.mp3 *.m4a *.aac *.ogg *.opus *.aif *.aiff *.wma"),
             ("All files", "*.*"))
 
@@ -300,7 +301,8 @@ class App(ttk.Frame):
         cfg = R._load_cfg()
         self.r_cam_on = tk.BooleanVar(value=bool(cfg.get("camera_on", True)))
         self.r_cam = tk.StringVar(value=cfg.get("camera", ""))
-        self.r_cam_obj = None     # the Camera filming the running take
+        self.r_cam2 = tk.StringVar(value=cfg.get("camera2", NO_CAM))
+        self.r_cam_obj = None     # [Camera] filming the running take (1 or 2)
         self.r_cam_starting = False
         ttk.Checkbutton(cam, text="Film the takes", variable=self.r_cam_on,
                         command=self._rec_cam_save).grid(row=0, column=0, sticky="w")
@@ -309,10 +311,15 @@ class App(ttk.Frame):
         self.r_cam_cb.grid(row=0, column=2, sticky="ew")
         self.r_cam_cb.bind("<<ComboboxSelected>>", lambda _e: self._rec_cam_save())
         ttk.Button(cam, text="Refresh", command=self._rec_cameras).grid(row=0, column=3, padx=(6, 0))
+        ttk.Label(cam, text="Second camera:").grid(row=1, column=1, sticky="e", padx=(12, 4), pady=(4, 0))
+        self.r_cam2_cb = ttk.Combobox(cam, textvariable=self.r_cam2, state="readonly", values=[NO_CAM])
+        self.r_cam2_cb.grid(row=1, column=2, sticky="ew", pady=(4, 0))
+        self.r_cam2_cb.bind("<<ComboboxSelected>>", lambda _e: self._rec_cam_save())
         ttk.Label(cam, text="Every take is filmed next to its audio. 'Make video' (or Mix and master) cuts "
-                            "VIDEO.mp4: the take that is singing at each moment, synced to the song. Always the "
-                            "same simple cut - editing it more is your choice.", foreground="#7b8794",
-                  wraplength=900, justify="left").grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                            "VIDEO.mp4: the take that is singing at each moment, synced to the song - with two "
+                            "cameras it also cuts between both angles. Always the same simple cut - editing it "
+                            "more is your choice.", foreground="#7b8794",
+                  wraplength=900, justify="left").grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
         mix = ttk.Frame(f)
         mix.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
@@ -394,6 +401,9 @@ class App(ttk.Frame):
             self.r_cam_cb.configure(values=names)
             if names and self.r_cam.get() not in names:
                 self.r_cam.set(names[0])
+            self.r_cam2_cb.configure(values=[NO_CAM] + names)
+            if self.r_cam2.get() not in names:
+                self.r_cam2.set(NO_CAM)
             if not names:
                 self.r_cam.set("")
                 self.log("camera: none found - Film the takes is off (connect one and press Refresh)")
@@ -406,6 +416,7 @@ class App(ttk.Frame):
         try:
             c = R._load_cfg()
             c["camera_on"], c["camera"] = bool(self.r_cam_on.get()), self.r_cam.get()
+            c["camera2"] = self.r_cam2.get()
             with open(R._CFG, "w", encoding="utf-8") as fh:
                 json.dump(c, fh, indent=1)
         except Exception:
@@ -424,52 +435,83 @@ class App(ttk.Frame):
             messagebox.showwarning(APP, "Pick the camera, or untick Film the takes.")
             return
         take = R.next_take_path(beat)
-        cam_name, mic = self.r_cam.get(), self._rec_mic_name()
-        self.status.configure(text="Starting the camera...")
+        names = [self.r_cam.get()]
+        if self.r_cam2.get() not in (NO_CAM, "", self.r_cam.get()):
+            names.append(self.r_cam2.get())
+        mic = self._rec_mic_name()
+        self.status.configure(text="Starting the camera..." if len(names) == 1 else "Starting both cameras...")
         self.r_cam_starting = True
 
         def start():
             mic_ds = V.match_mic(mic, V.dshow_devices()[1])
-            c = V.Camera(cam_name, V.video_path(take), mic=mic_ds, log=self.log)
-            c.start()
-            return c
+            cams = []
+            for k, name in enumerate(names):
+                c = V.Camera(name, V.video_path(take, k), mic=mic_ds, log=self.log)
+                try:
+                    c.start()
+                except Exception:
+                    if k == 0:
+                        for o in cams:
+                            o.stop()
+                        raise
+                    self.log(f"second camera ({name}) is not available - filming with one camera")
+                    continue
+                cams.append(c)
+            return cams
 
-        def done(c, err):
+        def done(cams, err):
             self.r_cam_starting = False
             self.status.configure(text="Ready")
             if err:
                 messagebox.showwarning(APP, f"Camera: {err}")
                 return
-            self.r_cam_obj = c
+            self.r_cam_obj = cams
             then()
         self._bg_then(start, done)
 
     def _rec_cam_finish(self, take, raw, sr, raw_wall, lat, s0):
         """the take is saved: stop filming and line the video up with it."""
-        c, self.r_cam_obj = self.r_cam_obj, None
-        if c is None:
+        cams, self.r_cam_obj = self.r_cam_obj, None
+        if not cams:
             return
 
         def work():
-            video = c.stop()
-            if not video or not take:
-                if video:
-                    os.remove(video)
+            videos = [c.stop() for c in cams]       # both stop at the same moment
+            if not take:
+                for v in videos:
+                    if v:
+                        os.remove(v)
                 return None
-            v0, how = V.sync_take(c, raw, sr, raw_wall)
-            off = v0 + (lat - s0) / sr      # beat second T -> video second T + off
-            want = V.video_path(take)
-            if video != want:
-                shutil.move(video, want)
-            return V.save_meta(take, want, off, how, c.cam), os.path.basename(want)
+            angles = []
+            for k, (c, video) in enumerate(zip(cams, videos)):
+                if not video:
+                    if k:
+                        self.log(f"second camera ({c.cam}) filmed nothing - this take has one camera")
+                    continue
+                try:
+                    v0, how = V.sync_take(c, raw, sr, raw_wall)
+                    off = v0 + (lat - s0) / sr      # beat second T -> video second T + off
+                    want = V.video_path(take, len(angles))
+                    if video != want:
+                        shutil.move(video, want)
+                    angles.append(V.angle(want, off, how, c.cam))
+                except Exception as e:      # a broken file from one camera never costs the others
+                    if not angles and k == len(cams) - 1:
+                        raise
+                    self.log(f"{c.cam}: its video could not be used ({e}) - skipped")
+                    try:
+                        os.remove(video)
+                    except OSError:
+                        pass
+            return V.save_meta(take, angles) if angles else None
 
-        def done(res, err):
+        def done(meta, err):
             if err:
                 self.log(f"!! camera: {err}")
-            elif res:
-                meta, name = res
+            elif meta:
                 note = {"sound": "synced by the mic's sound", "clock": "synced by clock (about 1-3 frames)"}
-                self.log(f"filmed {name}  ({note.get(meta['sync'], 'not synced')})")
+                for a in meta["angles"]:
+                    self.log(f"filmed {a['video']}  ({a['camera']}: {note.get(a['sync'], 'not synced')})")
         self._bg_then(work, done)
 
     def _rec_make_video(self):

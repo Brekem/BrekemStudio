@@ -150,6 +150,11 @@ records, ffmpeg films the camera (DirectShow) to `take_NN.video.mkv` next to the
 - Mixing one take shows that take's own video (the lips match the voice); a combined take
   uses every filmed take.
 - Rename / Delete take carry the video along.
+- **Second camera (3.7.1, optional)**: pick it under *Second camera* (default *(none)*). Both
+  cameras film each take and each is synced on its own (`take_NN.video.mkv`,
+  `take_NN.video2.mkv`; the json lists both under `angles`). While a take sings, the cut
+  swaps angle every 4 s. If the second camera won't start or films nothing, the take simply
+  carries on with one camera.
 
 CLI: `python brekem_cli.py video "<beat>" "<out>.mp4" [--audio MASTER.wav] [--takes take_01.wav ...]`.
 

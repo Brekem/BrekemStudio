@@ -5,11 +5,12 @@ take. When the mic can be opened by DirectShow too, the video carries the mic's 
 the take, that sound is lined up with what the recorder got from the same mic (cross
 correlation), so picture and voice match to the frame. Otherwise the clocks of both are used
 (about 1-3 frames). take_NN.video.json says where the beat's second 0 sits in the video.
+A second camera films at the same time to take_NN.video2.mkv, synced the same way.
 
 make_video(): the song + the filmed takes -> VIDEO.mp4 (1920x1080, 30 fps). It shows the take
 that is singing at each moment (the vocal activity of each take), switches between takes that
 sing the same part every few seconds, keeps the last shot where nobody sings, and goes black
-where no take was filmed. Always the same simple cut: editing it further is up to you.
+where no take was filmed. With two cameras it also cuts between the two angles. Always the same simple cut: editing it further is up to you.
 """
 import os
 import re
@@ -34,6 +35,7 @@ MIN_SING_S = 0.30         # vocal shorter than this is not "singing" (a breath, 
 MERGE_GAP_S = 0.80        # pauses shorter than this inside a line stay one shot
 MIN_SHOT_S = 0.60         # no shot shorter than this (no flash cuts)
 SWITCH_S = 6.0            # several takes sing the same part: change take this often
+ANGLE_S = 4.0             # two cameras: change angle this often inside a shot
 CAM_DELAY_S = 0.08        # a webcam frame reaches the PC this long after it was seen (sync by clock)
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -44,8 +46,9 @@ def _run(args, timeout=None):
 
 
 # ---------------------------------------------------------------- files next to a take
-def video_path(take):
-    return take[:-4] + ".video.mkv"
+def video_path(take, k=0):
+    """the video of camera k (0 = first, 1 = second) for this take."""
+    return take[:-4] + (".video.mkv" if k == 0 else f".video{k + 1}.mkv")
 
 
 def meta_path(take):
@@ -59,9 +62,14 @@ def take_meta(take):
         try:
             with open(m, encoding="utf-8") as f:
                 d = json.load(f)
-            v = os.path.join(os.path.dirname(m), d["video"])
-            if os.path.exists(v):
-                d["video_path"] = v
+            angles = []
+            for a in d.get("angles") or [d]:              # 3.7 single camera: the file is the angle
+                v = os.path.join(os.path.dirname(m), a["video"])
+                if os.path.exists(v):
+                    angles.append(dict(a, video_path=v))
+            if angles:
+                d["angles"] = angles
+                d["video_path"] = angles[0]["video_path"]
                 d["take"] = m[:-len(".video.json")] + ".wav"
                 return d
         except Exception:
@@ -84,23 +92,30 @@ def filmed_takes(folder):
     return out
 
 
+def _sidecars(take):
+    return [meta_path(take)] + [video_path(take, k) for k in range(4)]
+
+
 def move_sidecars(old_take, new_take):
-    for f in (video_path, meta_path):
-        if os.path.exists(f(old_take)):
-            os.rename(f(old_take), f(new_take))
+    for a, b in zip(_sidecars(old_take), _sidecars(new_take)):
+        if os.path.exists(a):
+            os.rename(a, b)
     m = meta_path(new_take)
     if os.path.exists(m):
         with open(m, encoding="utf-8") as fh:
             d = json.load(fh)
-        d["video"] = os.path.basename(video_path(new_take))
+        for k, a in enumerate(d.get("angles") or []):
+            a["video"] = os.path.basename(video_path(new_take, k))
+        if "video" in d:
+            d["video"] = os.path.basename(video_path(new_take))
         with open(m, "w", encoding="utf-8") as fh:
             json.dump(d, fh, indent=1)
 
 
 def delete_sidecars(take):
-    for f in (video_path, meta_path):
+    for f in _sidecars(take):
         try:
-            os.remove(f(take))
+            os.remove(f)
         except OSError:
             pass
 
@@ -320,10 +335,17 @@ def sync_take(cam, raw, sr, raw_wall):
     return est, "clock"
 
 
-def save_meta(take, video, offset_s, how, cam_name, duration=None):
-    """offset_s: the video second where the beat's second 0 is (beat second T -> video T + offset)."""
-    d = {"video": os.path.basename(video), "offset_s": round(float(offset_s), 4), "sync": how,
-         "camera": cam_name, "video_s": duration if duration is not None else probe_duration(video)}
+def angle(video, offset_s, how, cam_name, duration=None):
+    """one camera's video of a take. offset_s: the video second where the beat's second 0 is
+    (beat second T -> video second T + offset_s)."""
+    return {"video": os.path.basename(video), "offset_s": round(float(offset_s), 4), "sync": how,
+            "camera": cam_name, "video_s": duration if duration is not None else probe_duration(video)}
+
+
+def save_meta(take, angles):
+    """angles: [angle(...)] - the first camera first. The first one is also kept at the top
+    level, so a take filmed with one camera reads the same as in 3.7."""
+    d = dict(angles[0], angles=angles)
     with open(meta_path(take), "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
     return d
@@ -427,6 +449,35 @@ def plan(song_s, takes, step=1.0 / FPS):
     return [(a * step, b * step, None if w < 0 else int(w)) for a, b, w in segs]
 
 
+def angles_cut(segs, takes, step=1.0 / FPS):
+    """[(a, b, take)] -> [(a, b, take, angle)]: a take filmed by two cameras changes angle every
+    ANGLE_S inside its shot, and each new shot starts on the other camera than the last one.
+    takes[k]["angles"]: [(c0, c1)] where each camera's video exists."""
+    out, nxt = [], 0
+    for a, b, w in segs:
+        if w is None:
+            out.append((a, b, None, 0))
+            continue
+        cov = takes[w]["angles"]
+        fa, fb = int(round(a / step)), int(round(b / step))
+        piece = max(1, int(round(ANGLE_S / step)))
+        cuts = list(range(fa, fb, piece)) + [fb]
+        if len(cuts) > 2 and cuts[-1] - cuts[-2] < int(round(MIN_SHOT_S * 2 / step)):
+            cuts.pop(-2)                                 # no short tail shot
+        k = nxt % len(cov)
+        for x, y in zip(cuts[:-1], cuts[1:]):
+            t0, t1 = x * step, y * step
+            ok = [j for j in range(len(cov)) if cov[j][0] <= t0 + 1e-6 and t1 <= cov[j][1] + 1e-6]
+            j = k if k in ok else (ok[0] if ok else 0)
+            if out and out[-1][2] == w and out[-1][3] == j:
+                out[-1] = (out[-1][0], t1, w, j)
+            else:
+                out.append((t0, t1, w, j))
+            k = (j + 1) % len(cov)
+        nxt = out[-1][3] + 1
+    return out
+
+
 def _lag_to_beat(song, beat, sr=2000):
     """a master can come out a few ms off the beat's timeline: measure it on the first 40 s."""
     try:
@@ -464,18 +515,23 @@ def make_video(song, takes, out, beat=None, log=print):
     infos, seen = [], set()
     for t in takes:
         m = take_meta(t)
-        if not m or m["video_path"] in seen:    # take_03 and take_03_clean: one video
+        if not m or m["video_path"] in seen:    # take_03 and take_03_clean: one filming
             continue
         seen.add(m["video_path"])
-        dur = m.get("video_s") or probe_duration(m["video_path"])
-        if not dur:
+        cams = []
+        for a in m["angles"]:
+            dur = a.get("video_s") or probe_duration(a["video_path"])
+            if dur:
+                off = float(a["offset_s"])
+                cams.append({"video": a["video_path"], "off": off, "cover": (max(0.0, -off), dur - off),
+                             "sync": a.get("sync", "?")})
+        if not cams:
             continue
-        off = float(m["offset_s"])
         sing = singing(t)
-        infos.append({"take": t, "video": m["video_path"], "off": off, "sing": sing,
-                      "cover": (max(0.0, -off), dur - off), "sync": m.get("sync")})
-        log(f"  {os.path.basename(t)}: sings {sum(b - a for a, b in sing):.0f} s, synced by "
-            f"{m.get('sync', '?')}")
+        infos.append({"take": t, "cams": cams, "sing": sing,
+                      "cover": (min(c["cover"][0] for c in cams), max(c["cover"][1] for c in cams))})
+        log(f"  {os.path.basename(t)}: sings {sum(b - a for a, b in sing):.0f} s, "
+            + ", ".join(f"camera {i + 1} synced by {c['sync']}" for i, c in enumerate(cams)))
     if not infos:
         log("!! no filmed take - turn on 'Film the takes' and record")
         return None
@@ -488,6 +544,8 @@ def make_video(song, takes, out, beat=None, log=print):
         log(f"  the song sits {shift * 1000:+.0f} ms from the beat - the picture follows it")
     segs = plan(song_s, [{"sing": [(a + shift, b + shift) for a, b in k["sing"]],
                           "cover": (k["cover"][0] + shift, k["cover"][1] + shift)} for k in infos])
+    segs = angles_cut(segs, [{"angles": [(c["cover"][0] + shift, c["cover"][1] + shift) for c in k["cams"]]}
+                             for k in infos])
     log(f"  {len(segs)} shots over {song_s:.0f} s")
     work = tempfile.mkdtemp(prefix="brekem_video_", dir=E.WORK if os.path.isdir(E.WORK) else None)
     vf = (f"fps={FPS},scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease,"
@@ -497,15 +555,16 @@ def make_video(song, takes, out, beat=None, log=print):
            "-r", str(FPS), "-video_track_timescale", "15360"]
     try:
         parts = []
-        for i, (a, b, w) in enumerate(segs):
+        for i, (a, b, w, j) in enumerate(segs):
             nfr = int(round((b - a) * FPS))
             p = os.path.join(work, f"s{i:04d}.mp4")
             if w is None:
                 cmd = [E.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
                        f"color=c=black:s={OUT_W}x{OUT_H}:r={FPS}"]
             else:
-                src = max(0.0, a - shift + infos[w]["off"])
-                cmd = [E.FFMPEG, "-v", "error", "-y", "-ss", f"{src:.4f}", "-i", infos[w]["video"], "-vf", vf]
+                cam = infos[w]["cams"][j]
+                src = max(0.0, a - shift + cam["off"])
+                cmd = [E.FFMPEG, "-v", "error", "-y", "-ss", f"{src:.4f}", "-i", cam["video"], "-vf", vf]
             r = _run(cmd + ["-frames:v", str(nfr)] + enc + [p], timeout=1800)
             if r.returncode != 0 or not os.path.exists(p):
                 log(f"!! shot {i + 1} failed: {r.stderr[-300:]}")
@@ -525,8 +584,9 @@ def make_video(song, takes, out, beat=None, log=print):
             log(f"!! joining the video failed: {r.stderr[-300:]}")
             return None
         with open(os.path.splitext(out)[0] + " - shots.txt", "w", encoding="utf-8") as f:
-            for a, b, w in segs:
-                who = "black" if w is None else os.path.basename(infos[w]["take"])
+            for a, b, w, j in segs:
+                who = "black" if w is None else os.path.basename(infos[w]["take"]) + (
+                    f"  camera {j + 1}" if len(infos[w]["cams"]) > 1 else "")
                 f.write(f"{int(a // 60)}:{a % 60:05.2f} - {int(b // 60)}:{b % 60:05.2f}  {who}\n")
         log(f"=> video: {out}")
         return out

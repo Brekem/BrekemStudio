@@ -1,11 +1,19 @@
-## BREKEM STUDIO 3.7.0
+## BREKEM STUDIO 3.7.1
 
 **Dos instaladores. Escoge uno:**
 
 - **Tienes tarjeta NVIDIA (GTX 16, RTX 20 / 30 / 40 / 50): edición GPU.** Descarga
-  `BREKEM.STUDIO.3.7.0.GPU.Setup.exe` **y todos los archivos `.bin`** que tienen el mismo
+  `BREKEM.STUDIO.3.7.1.GPU.Setup.exe` **y todos los archivos `.bin`** que tienen el mismo
   nombre, en una carpeta vacía. Abre el `.exe`: él solo usa los `.bin`.
-- **No tienes NVIDIA: edición normal.** Descarga `BREKEM.STUDIO.3.7.0.Setup.exe`.
+- **No tienes NVIDIA: edición normal.** Descarga `BREKEM.STUDIO.3.7.1.Setup.exe`.
+
+### Nuevo en 3.7.1: segunda cámara (opcional)
+- **Record → Camera → Second camera**: si tienes otra cámara, escógela ahí y las dos graban
+  cada toma a la vez, cuadradas igual con tu voz. Viene en **(none)**: con una cámara todo
+  sigue igual.
+- **El video cambia de ángulo**: mientras una toma canta, el video pasa de una cámara a la
+  otra cada 4 segundos. `VIDEO - shots.txt` dice qué cámara sale en cada parte.
+- **Si la segunda cámara no prende o falla, sigue grabando con una**, sin mensajes de error.
 
 ### Nuevo en 3.7: la cámara graba tus tomas y te da el video
 - **Record → Camera → [X] Film the takes**: mientras grabas cada toma, la cámara también
