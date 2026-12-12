@@ -59,7 +59,7 @@ for fn in ("LICENSE", "NOTICE.md", "README.md"):
         datas.append((os.path.join(ROOT, fn), "."))
 
 hiddenimports += [
-    "brekem_env", "brekem_cli", "brekem_gui", "brekem_rec",
+    "brekem_env", "brekem_cli", "brekem_gui", "brekem_rec", "brekem_cam",
     "sklearn.utils._typedefs", "sklearn.neighbors._partition_nodes",
     "scipy._lib.array_api_compat.numpy.fft",
 ]

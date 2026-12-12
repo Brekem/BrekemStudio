@@ -14,7 +14,7 @@ Outputs per song:
 
 | Tab | Use |
 |-----|-----|
-| **Grabar (Record)** | Sing over a beat on your headset. Takes come out lined up with the beat (round trip calibrated once per headset), then one button sends the take + the beat (split into stems) to *Mix from stems*. |
+| **Grabar (Record)** | Sing over a beat on your headset. Takes come out lined up with the beat (round trip calibrated once per headset), then one button sends the take + the beat (split into stems) to *Mix from stems*. With a camera, every take is filmed and a synced `VIDEO.mp4` comes out too. |
 | **Máster** | One finished mix in → 4 deliverables out. Separates every stem (Demucs) + cleans the vocal (DeepFilterNet) automatically. |
 | **Lote** | A whole folder of songs, one after another. |
 | **Mezcla desde stems** | Your recorded vocal + a beat delivered as stems → auto mix + master. |
@@ -129,6 +129,29 @@ the exciter and the final limiter on MASTER / INSTRUMENTAL / styles:
 3. *density*: the body between hits rises up to 2 dB (transients excluded), so the
    limiter crushes the hits less at the same loudness.
 CLI: `--beauty 0.5`.
+
+## Camera: film the takes, get a video (3.7)
+
+Record tab → **Camera** → tick **Film the takes** and pick the camera. While each take
+records, ffmpeg films the camera (DirectShow) to `take_NN.video.mkv` next to the take, with
+`take_NN.video.json` saying where the beat's second 0 sits in the video.
+
+- **Sync**: when DirectShow can open the same mic, the video also carries the mic's sound;
+  after the take that sound is lined up with what the recorder got (cross-correlation), so
+  the picture lands on the voice to the frame. Otherwise both wall clocks are compared
+  (about 1-3 frames off). The log says which.
+- **Singing detection**: each take's vocal activity (the same detector as Clean voice).
+- **VIDEO.mp4** (1920x1080, 30 fps, AAC 320k): made automatically after *Mix and master the
+  selected take* on `MASTER.wav`, or any time with **Make video** (the MASTER in the output
+  folder if there is one, else the beat + the selected takes). At each moment it shows the
+  take that is singing; takes singing the same part swap every 6 s; where nobody sings it
+  holds the last shot; parts no take filmed are black. No shot is shorter than 0.6 s.
+  `VIDEO - shots.txt` lists the cut for editing elsewhere.
+- Mixing one take shows that take's own video (the lips match the voice); a combined take
+  uses every filmed take.
+- Rename / Delete take carry the video along.
+
+CLI: `python brekem_cli.py video "<beat>" "<out>.mp4" [--audio MASTER.wav] [--takes take_01.wav ...]`.
 
 ## Natural pitch correction (3.0)
 

@@ -132,6 +132,20 @@ jobs:
             if (-not (Test-Path "smoke_ref\$f")) { throw "reference-mode master did not produce $f" }
           }
           Remove-Item -Recurse -Force smoke_ref, smoke_ref.log, $refs
+          # Record tab camera: list cameras (none on the runner) and cut a video from a filmed take
+          & $exe -c "import brekem_env as E; E.apply_env(); import brekem_cam as V; print('cameras:', V.cameras())"
+          if ($LASTEXITCODE -ne 0) { throw "camera listing crashed" }
+          New-Item -ItemType Directory -Force vt | Out-Null
+          vendor\ffmpeg.exe -v error -y -f lavfi -i "sine=f=110:d=12" -ac 2 -ar 48000 vt\beat.wav
+          vendor\ffmpeg.exe -v error -y -f lavfi -i "aevalsrc='if(between(t,2,8),0.3*sin(2*PI*220*t)*(0.7+0.3*sin(2*PI*3*t)),0)+0.002*(random(0)-0.5)':s=48000:d=12" -c:a pcm_s24le vt\take_01.wav
+          vendor\ffmpeg.exe -v error -y -f lavfi -i "color=c=red:s=640x360:r=30:d=13" -c:v libx264 -preset ultrafast vt\take_01.video.mkv
+          Set-Content vt\take_01.video.json '{"video": "take_01.video.mkv", "offset_s": 0.5, "sync": "sound", "camera": "test", "video_s": 13.0}'
+          & $exe cli video vt\beat.wav vt\VIDEO.mp4 --takes vt\take_01.wav
+          if (-not (Test-Path "vt\VIDEO.mp4")) { throw "camera video was not made" }
+          $vd = [double](vendor\ffprobe.exe -v error -show_entries format=duration -of csv=p=0 vt\VIDEO.mp4)
+          if ([math]::Abs($vd - 12.0) -gt 0.2) { throw "VIDEO.mp4 is $vd s, the song is 12 s" }
+          Get-Content "vt\VIDEO - shots.txt"
+          Remove-Item -Recurse -Force vt
           Remove-Item -Recurse -Force smoke_out, smoke.wav
           icacls "dist\BrekemStudio" /remove:d "${env:USERNAME}" | Out-Null
 
@@ -185,6 +199,15 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            # a build from a work branch is a test version (pre-release): it never becomes "Latest"
+            pre=""
+            if [[ "$GITHUB_REF" != refs/tags/* && "$GITHUB_REF" != refs/heads/main ]]; then pre="--prerelease"; fi
+            gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $pre \
               --title "BREKEM STUDIO $tag" --notes-file build/RELEASE_NOTES.md
+          fi
+          # main (or a tag) publishing over a test version makes it the real release
+          if [[ "$GITHUB_REF" == refs/tags/* || "$GITHUB_REF" == refs/heads/main ]] &&
+             [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease -q .isPrerelease)" == "true" ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest \
+              --notes-file build/RELEASE_NOTES.md
           fi
